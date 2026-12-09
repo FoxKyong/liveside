@@ -6,19 +6,19 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## 1.0.0 — 2026-12-10
 
-Liveside has been used every day since 0.10 without trouble, so this is
-1.0.0: from here until 2.0, these change only in ways that keep what
-works today working, and anything that cannot waits for 2.0:
+The first stable version. Liveside has run every day since 0.10
+without trouble, so from 1.0.0 on these stay compatible for the whole
+1.x series:
 
-- the settings file, `config.toml`, and what its settings mean;
+- the settings file, `config.toml`;
 - the command-line options of `liveside-gui` and `liveside-tui`;
-- the bot protocol, `protocol: 1` in [docs/bots.md](docs/bots.md), and
-  the `[[bots]]` settings;
-- the chat log in `$XDG_DATA_HOME/liveside/history`, which a later
-  version still reads.
+- the bot protocol (`protocol: 1`, see [docs/bots.md](docs/bots.md)) and the
+  `[[bots]]` settings;
+- the chat log in `$XDG_DATA_HOME/liveside/history`.
 
-The look of the window and the terminal, and the protocol between the
-frontends and the engine, are not part of that promise.
+A change that would break any of them waits for 2.0. The look of the
+window and the terminal, and the protocol between the frontends and the
+engine, may still change in 1.x.
 
 ### Added
 
