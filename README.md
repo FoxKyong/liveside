@@ -170,8 +170,10 @@ there yet.
 ## Installing
 
 On Arch Linux, install [`liveside`](https://aur.archlinux.org/packages/liveside)
-from the AUR; its PKGBUILD is kept in
-[FoxKyong/aur-liveside](https://github.com/FoxKyong/aur-liveside). The
+from the AUR (the user-run Arch User Repository, not Arch's official
+repositories), for example with `yay -S liveside`: its PKGBUILD builds
+Liveside from source on your machine. The same PKGBUILD is kept on GitHub
+in [FoxKyong/aur-liveside](https://github.com/FoxKyong/aur-liveside). The
 package also installs the launcher entry, the icon, the daemon's user
 service and the example bot.
 
