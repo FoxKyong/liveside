@@ -363,12 +363,22 @@ impl Ui {
     }
 }
 
+/// What the command line asks for at start.
+pub struct Start {
+    /// Channels to join, instead of the ones open at the end of the last
+    /// run; none means those.
+    pub channels: Vec<liveside_proto::Login>,
+    /// Log in at once rather than wait for the button.
+    pub login: bool,
+}
+
 pub fn build(
     application: &gtk::Application,
     config: Config,
     config_path: PathBuf,
     socket: Option<PathBuf>,
     demo: bool,
+    start: Start,
     language: Language,
 ) {
     let settings_config = config.clone();
@@ -384,7 +394,7 @@ pub fn build(
         // frontend.
         config.chat.history = false;
     }
-    let engine = Engine::start(config, socket, demo);
+    let engine = Engine::start(config, socket, demo, !start.channels.is_empty());
     let layout_path = liveside_client::layout::default_path(demo);
     let recent_emotes_path = liveside_client::recent_emotes::default_path(demo);
 
@@ -1738,8 +1748,11 @@ pub fn build(
     // it to; without this the window ran the demo as nobody, and anything
     // that needs an account — whispering, sending a message — was refused
     // for a reason that is not true of the demo.
-    if demo {
+    if demo || start.login {
         ui.engine.send(Command::Login);
+    }
+    for channel in start.channels {
+        ui.engine.send(Command::Join { channel });
     }
 
     window.present();

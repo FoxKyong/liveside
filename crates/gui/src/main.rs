@@ -43,6 +43,7 @@ const USAGE: &str = "\
 liveside-gui — graphical Twitch chat client
 
 Usage: liveside-gui [--demo | --daemon | --socket PATH] [--config PATH]
+                    [--channel NAME[,NAME...]] [--login]
 
 Without options it talks to Twitch from this process, with the settings
 from $XDG_CONFIG_HOME/liveside/config.toml.
@@ -52,6 +53,9 @@ Options:
   --daemon        Connect to a daemon on the default socket
   --socket PATH   Connect to a daemon on this socket
   --config PATH   Settings file
+  --channel NAMES Join these channels on start (comma separated;
+                  instead of the ones open at the end of the last run)
+  --login         Log in on start
   -h, --help      Show this help
   -V, --version   Show the version
 ";
@@ -60,6 +64,8 @@ struct Args {
     demo: bool,
     socket: Option<PathBuf>,
     config: Option<PathBuf>,
+    channels: Vec<liveside_proto::Login>,
+    login: bool,
 }
 
 fn main() -> ExitCode {
@@ -102,6 +108,10 @@ fn main() -> ExitCode {
             path.clone(),
             args.socket.clone(),
             args.demo,
+            window::Start {
+                channels: args.channels.clone(),
+                login: args.login,
+            },
             language,
         );
     });
@@ -119,6 +129,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         demo: false,
         socket: None,
         config: None,
+        channels: Vec::new(),
+        login: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -133,6 +145,11 @@ fn parse_args() -> Result<Option<Args>, String> {
                 let path = it.next().ok_or("--config needs a path")?;
                 args.config = Some(path.into());
             }
+            "--channel" => {
+                let names = it.next().ok_or("--channel needs a name")?;
+                args.channels.extend(liveside_client::channel_names(&names));
+            }
+            "--login" => args.login = true,
             "-h" | "--help" => return Ok(None),
             "-V" | "--version" => {
                 println!("liveside-gui {}", env!("CARGO_PKG_VERSION"));

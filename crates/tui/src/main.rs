@@ -124,12 +124,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--channel" => {
                 let names = it.next().ok_or("--channel needs a name")?;
-                args.channels.extend(
-                    names
-                        .split(',')
-                        .filter(|s| !s.is_empty())
-                        .map(|s| Login(s.trim_start_matches('#').to_ascii_lowercase())),
-                );
+                args.channels.extend(liveside_client::channel_names(&names));
             }
             "-h" | "--help" => {
                 print!("{USAGE}");

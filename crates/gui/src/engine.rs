@@ -48,8 +48,15 @@ pub struct Engine {
 
 impl Engine {
     /// Starts the engine (in this process, or a connection to a daemon) on
-    /// its own runtime thread.
-    pub fn start(config: Config, socket: Option<PathBuf>, demo: bool) -> Self {
+    /// its own runtime thread. With `channels_given`, the command line names
+    /// the channels, so the ones open at the end of the last run are left
+    /// as they are, neither opened nor written over.
+    pub fn start(
+        config: Config,
+        socket: Option<PathBuf>,
+        demo: bool,
+        channels_given: bool,
+    ) -> Self {
         let (commands, mut commands_in) = mpsc::unbounded_channel();
         let (messages_out, messages) = async_channel::unbounded();
         let name = format!("liveside-gui {}", env!("CARGO_PKG_VERSION"));
@@ -68,20 +75,21 @@ impl Engine {
                     }
                 };
                 runtime.block_on(async move {
-                    let mut connection = match connect(config, socket.clone(), demo, &name).await {
-                        Ok(connection) => connection,
-                        Err(e) => {
-                            eprintln!("liveside-gui: {e}");
-                            // Said in the window too, which otherwise stood
-                            // empty with the reason only in a terminal.
-                            let _ = messages_out
-                                .send(FromEngine::Message(ServerMessage::Rejected {
-                                    reason: e.to_string(),
-                                }))
-                                .await;
-                            return;
-                        }
-                    };
+                    let mut connection =
+                        match connect(config, socket.clone(), demo, channels_given, &name).await {
+                            Ok(connection) => connection,
+                            Err(e) => {
+                                eprintln!("liveside-gui: {e}");
+                                // Said in the window too, which otherwise stood
+                                // empty with the reason only in a terminal.
+                                let _ = messages_out
+                                    .send(FromEngine::Message(ServerMessage::Rejected {
+                                        reason: e.to_string(),
+                                    }))
+                                    .await;
+                                return;
+                            }
+                        };
                     loop {
                         match relay(&mut connection, &mut commands_in, &messages_out).await {
                             End::Window | End::Refused => return,
@@ -238,6 +246,7 @@ async fn connect(
     config: Config,
     socket: Option<PathBuf>,
     demo: bool,
+    channels_given: bool,
     name: &str,
 ) -> Result<Connection, String> {
     if let Some(path) = socket {
@@ -246,8 +255,11 @@ async fn connect(
             .map_err(|e| format!("cannot connect to {}: {e}", path.display()));
     }
     let mut engine = config.engine();
-    // The demo opens again only what was open in the demo.
-    if demo && engine.open_channels.is_some() {
+    // Channels named on the command line are the ones wanted this time, as
+    // in the terminal; the demo opens again only what was open in the demo.
+    if channels_given {
+        engine.open_channels = None;
+    } else if demo && engine.open_channels.is_some() {
         engine.open_channels = Some(liveside_client::open_channels::default_path(true));
     }
     Ok(if demo {

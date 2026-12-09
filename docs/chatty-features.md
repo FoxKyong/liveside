@@ -239,6 +239,5 @@ with the changes as lines of another colour, until Esc.
 
 Plan: chat logs **done** (JSON, and the source of history on join);
 config file **done** (TOML, with a settings screen in both frontends);
-launch options partly (`--config` in both, `--channel` and `--login` in
-the TUI only);
+launch options **done** (`--config`, `--channel` and `--login` in both);
 single-instance is covered by the daemon design.

@@ -184,6 +184,29 @@ pub fn command_names(own: &[&str], custom: &commands::CustomCommands) -> Vec<Str
     names
 }
 
+/// The channels a `--channel` option names: comma separated, each without
+/// a leading `#`, in lower case as Twitch's logins are; empty parts are
+/// left out. Both frontends read the option this way.
+pub fn channel_names(option: &str) -> Vec<liveside_proto::Login> {
+    option
+        .split(',')
+        .map(str::trim)
+        .map(|name| name.trim_start_matches('#'))
+        .filter(|name| !name.is_empty())
+        .map(|name| liveside_proto::Login(name.to_ascii_lowercase()))
+        .collect()
+}
+
+#[cfg(test)]
+mod channel_name_tests {
+    #[test]
+    fn names_from_the_option_as_twitch_writes_them() {
+        let names = super::channel_names("BrightMaple,#harborlight,, pineviewer ,#");
+        let names: Vec<&str> = names.iter().map(|login| login.as_str()).collect();
+        assert_eq!(names, ["brightmaple", "harborlight", "pineviewer"]);
+    }
+}
+
 #[cfg(test)]
 mod command_name_tests {
     #[test]
