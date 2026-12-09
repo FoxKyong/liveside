@@ -10,12 +10,12 @@
 //! [`Live::Missed`], since changes made meanwhile were not heard.
 //!
 //! 7TV's shapes come from its EventAPI documentation and were checked
-//! against live channels on 2026-12-09: renames, additions and removals as
-//! they happened, and subscriptions acknowledged. BetterTTV documents
-//! nothing; joining and staying connected were checked the same day, but
-//! no emote of a watched channel changed in that time, so `emote_create`,
-//! `emote_update` and `emote_delete` are read as other clients read them,
-//! not yet as seen.
+//! against live channels on 2026-12-09: renames, additions, removals and a
+//! channel switching sets as they happened, and subscriptions
+//! acknowledged. BetterTTV documents nothing; the same day an
+//! `emote_create` was seen as read here (its `user` is who made the
+//! emote, not who added it, so no one is named), while `emote_update` and
+//! `emote_delete` are read as other clients read them, not yet as seen.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
