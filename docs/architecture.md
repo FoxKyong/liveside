@@ -1288,8 +1288,23 @@ no timeout at all, "slow" meant "for ever". The HTTP client now has
 connect and request timeouts, and emote sets are applied when they arrive,
 so the first seconds of a channel may show codes as text.
 
-Known gaps: sets are never refreshed while running (providers do add
-emotes); BTTV does not mark zero-width emotes in its API (other clients
+Changes are followed while a channel is open
+(`liveside_twitch::live_emotes`, 2026-12-09). 7TV (EventAPI v3,
+`wss://events.7tv.io/v3`) and BTTV (`wss://sockets.betterttv.net/ws`) each
+get one WebSocket for all open channels: 7TV a subscription to each emote
+set and each channel's 7TV account (which says when the channel switches
+sets), never two to the same object, as that ends the connection; BTTV a
+`join_channel` per channel. Added, removed and renamed emotes are applied to
+that provider's set, kept apart per provider so the precedence holds, and
+said in the channel as a notice (`emotes.added`, `emotes.removed`,
+`emotes.renamed`, with `_by` when 7TV names who did it). A connection that
+drops is opened again with a growing wait, and then every channel's sets
+are fetched again, since changes meanwhile were missed. FFZ has a socket
+too, old and undocumented, so it is asked again every 10 minutes instead
+and the difference is said the same way. A provider that fails on such a
+second fetch keeps what it gave before.
+
+Known gaps: BTTV does not mark zero-width emotes in its API (other clients
 hard-code a list of ids); FFZ "modifier" emotes are all treated as
 zero-width, which is an approximation. A provider that does not know a
 channel answers 404, which counts as "no emotes", not as a problem.

@@ -17,9 +17,9 @@ code the way a document can. If this page and `/privacy` ever disagree,
 |---|---|---|---|
 | **Twitch** | Your account, the channels you join, the messages you send, your IP | Always, when not in `--demo` | Not possible; it is a Twitch client |
 | **Twitch (IRC)** | The channels you join, from a second, anonymous connection; no account, no token | Only when the user list is set to `irc` | Settings: user list → `active` |
-| **7TV** | Your IP, and which channels you join | On login and on every join, for emotes | `--no-third-party-emotes` |
+| **7TV** | Your IP, and which channels you join | On login and on every join, for emotes; and a connection kept open while a channel is, which hears when its emotes change | `--no-third-party-emotes` |
 | **BetterTTV** | The same | The same | `--no-third-party-emotes` |
-| **FrankerFaceZ** | The same | The same | `--no-third-party-emotes` |
+| **FrankerFaceZ** | The same | On login and on every join, and again every 10 minutes for the open channels, as it does not say when emotes change | `--no-third-party-emotes` |
 | **The sites a link leads through** | Your IP, and that this link was opened — by the client, not your browser | Only when you ask where a link goes, and only with the resolver set to `local` | Settings: Security → Where a link goes (off by default) |
 | **VirusTotal** | A link you choose to check, your own API key, your IP. A link you send for a scan also becomes visible to VirusTotal's customers | Only when you ask about a link, and only with checking switched on | Settings: Security → VirusTotal (off by default) |
 

@@ -2033,6 +2033,18 @@ fn apply_event(ui: &Rc<Ui>, event: Event) {
                 }
                 refresh_graph(ui, &channel);
             }
+            // A third-party emote added, removed or renamed: the
+            // list of emotes is asked for again when next opened.
+            if let LineContent::Notice { code, .. } = &line.content
+                && ["emotes.added", "emotes.removed", "emotes.renamed"]
+                    .iter()
+                    .any(|change| {
+                        code.strip_prefix(change)
+                            .is_some_and(|rest| rest.is_empty() || rest == "_by")
+                    })
+            {
+                ui.emote_lists.borrow_mut().remove(&channel);
+            }
             // A moderator's doing goes to the panel as well, where it
             // stays put while the chat runs on.
             if let LineContent::Notice {

@@ -49,9 +49,64 @@ impl EmoteSet {
         }
     }
 
-    fn insert(&mut self, emote: EmoteRef) {
+    /// Adds or replaces the emote under its code.
+    pub fn insert(&mut self, emote: EmoteRef) {
         self.by_code.insert(emote.code.clone(), emote);
     }
+
+    /// Takes out the emote with this id, under whatever code it has.
+    pub fn remove_id(&mut self, id: &str) -> Option<EmoteRef> {
+        let code = self
+            .by_code
+            .iter()
+            .find(|(_, emote)| emote.id == id)
+            .map(|(code, _)| code.clone())?;
+        self.by_code.remove(&code)
+    }
+}
+
+/// One channel's emotes, kept apart by provider, so that a change one of
+/// them reports can be applied without losing which provider wins a code
+/// two of them use.
+#[derive(Debug, Default, Clone)]
+pub struct ChannelEmotes {
+    pub seventv: EmoteSet,
+    pub bttv: EmoteSet,
+    pub ffz: EmoteSet,
+    /// What 7TV calls this channel's emote set and its owner, to follow
+    /// changes to them as they happen; `None` when 7TV does not know the
+    /// channel.
+    pub seventv_ids: Option<SevenTvIds>,
+}
+
+impl ChannelEmotes {
+    /// All of them, by code: 7TV first, then BetterTTV, then FrankerFaceZ.
+    pub fn merged(&self) -> EmoteSet {
+        let mut set = self.seventv.clone();
+        set.merge(self.bttv.clone());
+        set.merge(self.ffz.clone());
+        set
+    }
+
+    /// The provider's own set.
+    pub fn of(&mut self, provider: EmoteProvider) -> Option<&mut EmoteSet> {
+        match provider {
+            EmoteProvider::SevenTv => Some(&mut self.seventv),
+            EmoteProvider::Bttv => Some(&mut self.bttv),
+            EmoteProvider::Ffz => Some(&mut self.ffz),
+            _ => None,
+        }
+    }
+}
+
+/// A channel's ids at 7TV.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SevenTvIds {
+    /// The emote set the channel uses now.
+    pub emote_set: String,
+    /// The channel's 7TV account, which says when it switches to another
+    /// set.
+    pub user: Option<String>,
 }
 
 /// Fetches emote sets. Cheap to clone.
@@ -76,13 +131,33 @@ impl Emotes {
         ])
     }
 
-    /// Emotes specific to one channel, in the same precedence order.
-    pub async fn channel(&self, broadcaster_id: &str) -> (EmoteSet, Vec<Problem>) {
-        collect([
-            ("7TV", self.seventv_channel(broadcaster_id).await),
-            ("BTTV", self.bttv_channel(broadcaster_id).await),
-            ("FFZ", self.ffz_channel(broadcaster_id).await),
-        ])
+    /// Emotes specific to one channel, each provider's apart. A provider
+    /// that fails leaves its set empty and says so in the messages.
+    pub async fn channel(&self, broadcaster_id: &str) -> (ChannelEmotes, Vec<Problem>) {
+        let mut emotes = ChannelEmotes::default();
+        let mut problems = Vec::new();
+        let mut failed = |provider: &'static str, error: crate::Error| {
+            problems.push(Problem {
+                provider,
+                error: error.to_string(),
+            });
+        };
+        match self.seventv_channel(broadcaster_id).await {
+            Ok((set, ids)) => {
+                emotes.seventv = set;
+                emotes.seventv_ids = ids;
+            }
+            Err(e) => failed("7TV", e),
+        }
+        match self.bttv_channel(broadcaster_id).await {
+            Ok(set) => emotes.bttv = set,
+            Err(e) => failed("BTTV", e),
+        }
+        match self.ffz_channel(broadcaster_id).await {
+            Ok(set) => emotes.ffz = set,
+            Err(e) => failed("FFZ", e),
+        }
+        (emotes, problems)
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
@@ -111,13 +186,20 @@ impl Emotes {
         Ok(set.into_emotes())
     }
 
-    async fn seventv_channel(&self, broadcaster_id: &str) -> Result<EmoteSet> {
+    async fn seventv_channel(
+        &self,
+        broadcaster_id: &str,
+    ) -> Result<(EmoteSet, Option<SevenTvIds>)> {
         let url = format!("https://7tv.io/v3/users/twitch/{broadcaster_id}");
         let user: SevenTvUser = self.optional(&url).await?;
-        Ok(user
-            .emote_set
-            .map(SevenTvSet::into_emotes)
-            .unwrap_or_default())
+        let Some(set) = user.emote_set else {
+            return Ok((EmoteSet::default(), None));
+        };
+        let ids = set.id.clone().map(|emote_set| SevenTvIds {
+            emote_set,
+            user: user.user.map(|user| user.id),
+        });
+        Ok((set.into_emotes(), ids))
     }
 
     async fn bttv_global(&self) -> Result<EmoteSet> {
@@ -153,6 +235,15 @@ impl Emotes {
             }
         }
         Ok(set)
+    }
+
+    /// Only FrankerFaceZ's emotes of a channel: it says nothing when they
+    /// change, so they are asked for again now and then.
+    pub async fn ffz_only(&self, broadcaster_id: &str) -> std::result::Result<EmoteSet, Problem> {
+        self.ffz_channel(broadcaster_id).await.map_err(|e| Problem {
+            provider: "FFZ",
+            error: e.to_string(),
+        })
     }
 
     async fn ffz_channel(&self, broadcaster_id: &str) -> Result<EmoteSet> {
@@ -246,16 +337,27 @@ pub fn image_url(emote: &EmoteRef, scale: u8) -> Option<String> {
 struct SevenTvUser {
     #[serde(default)]
     emote_set: Option<SevenTvSet>,
+    /// The 7TV account the Twitch channel is connected to.
+    #[serde(default)]
+    user: Option<SevenTvAccount>,
+}
+
+#[derive(Deserialize)]
+struct SevenTvAccount {
+    id: String,
 }
 
 #[derive(Deserialize)]
 struct SevenTvSet {
     #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     emotes: Vec<SevenTvEmote>,
 }
 
+/// An emote as a 7TV set holds it, as its API and its live events give it.
 #[derive(Deserialize)]
-struct SevenTvEmote {
+pub(crate) struct SevenTvEmote {
     id: String,
     name: String,
     /// Flags of this emote *in this set*; bit 0 marks a zero-width emote.
@@ -274,18 +376,24 @@ struct SevenTvData {
     flags: u32,
 }
 
+impl SevenTvEmote {
+    pub(crate) fn into_ref(self) -> EmoteRef {
+        let data_flags = self.data.as_ref().map(|d| d.flags).unwrap_or(0);
+        EmoteRef {
+            provider: EmoteProvider::SevenTv,
+            id: self.id,
+            code: self.name,
+            animated: self.data.map(|d| d.animated).unwrap_or(false),
+            zero_width: self.flags & 1 != 0 || data_flags & 256 != 0,
+        }
+    }
+}
+
 impl SevenTvSet {
     fn into_emotes(self) -> EmoteSet {
         let mut set = EmoteSet::default();
         for emote in self.emotes {
-            let data_flags = emote.data.as_ref().map(|d| d.flags).unwrap_or(0);
-            set.insert(EmoteRef {
-                provider: EmoteProvider::SevenTv,
-                id: emote.id,
-                code: emote.name,
-                animated: emote.data.map(|d| d.animated).unwrap_or(false),
-                zero_width: emote.flags & 1 != 0 || data_flags & 256 != 0,
-            });
+            set.insert(emote.into_ref());
         }
         set
     }
@@ -300,7 +408,7 @@ struct BttvUser {
 }
 
 #[derive(Deserialize)]
-struct BttvEmote {
+pub(crate) struct BttvEmote {
     id: String,
     code: String,
     #[serde(default)]
@@ -308,7 +416,7 @@ struct BttvEmote {
 }
 
 impl BttvEmote {
-    fn into_ref(self) -> EmoteRef {
+    pub(crate) fn into_ref(self) -> EmoteRef {
         EmoteRef {
             provider: EmoteProvider::Bttv,
             id: self.id,

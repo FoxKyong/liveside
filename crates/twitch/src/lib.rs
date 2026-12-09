@@ -8,6 +8,7 @@ pub mod emotes;
 pub mod eventsub;
 pub mod helix;
 pub mod irc;
+pub mod live_emotes;
 pub mod mapping;
 
 /// Client ID of this application, registered at dev.twitch.tv as a public

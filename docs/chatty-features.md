@@ -22,7 +22,7 @@ last brought up to date on 2026-10-13.
 | Polls, raids, shoutouts, Shield Mode, channel point redemptions | EventSub | **done**, both the events and starting them (`docs/roadmap.md`, sections 3 and 4) |
 | Stream status (title, game, viewers, uptime) | Helix, polled ~2 min | **done**: live or not in the channel list, viewers and how long it has run beside the account (both from Get Streams, once a minute), title and category changes said in the channel |
 | Recent messages on join | recent-messages.robotty.de | **done differently**: local chat log only, nothing fetched (privacy) |
-| Third-party emotes | FFZ (+ its websocket), BTTV, 7TV | **done** (codes recognized; images in the GUI, animated ones included; live updates later) |
+| Third-party emotes | FFZ (+ its websocket), BTTV, 7TV | **done** (codes recognized; images in the GUI, animated ones included; 7TV and BTTV changes live, FFZ every 10 minutes, each said in the channel) |
 | Emoji | Twemoji images, `:shortcode:` input | `:shortcode:` input **done** in both (Tab, GitHub's codes from the `emojis` crate); pictures come from the system's emoji font, so Twemoji images are not planned for now — they would mean another CDN and CC-BY attribution |
 | Pronouns | api.pronouns.alejo.io | ? |
 | Shared Chat (multi-channel streams) | source channel logo/badges | **done**: the source channel is marked on the message |

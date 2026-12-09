@@ -22,9 +22,10 @@ use liveside_proto::{
     UserId,
 };
 use liveside_twitch::auth::{Auth, DeviceCode, Tokens};
-use liveside_twitch::emotes::{EmoteSet, Emotes};
+use liveside_twitch::emotes::{ChannelEmotes, EmoteSet, Emotes};
 use liveside_twitch::eventsub::{self, CHANNEL_SUBSCRIPTIONS, EXTRA_SUBSCRIPTIONS};
 use liveside_twitch::helix::Helix;
+use liveside_twitch::live_emotes::{self, Live};
 use liveside_twitch::mapping;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -77,6 +78,10 @@ const MEMBERSHIP_REFRESH: Duration = Duration::from_secs(300);
 /// down, or an event Twitch simply did not deliver.
 const LIVE_REFRESH: Duration = Duration::from_secs(60);
 
+/// How often FrankerFaceZ is asked again for the open channels' emotes:
+/// unlike 7TV and BetterTTV it says nothing when they change.
+const FFZ_REFRESH: Duration = Duration::from_secs(10 * 60);
+
 /// How the client learns who is in a channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UserListSource {
@@ -101,8 +106,12 @@ struct Joined {
     login: Login,
     /// EventSub subscription ids, so they can be removed when parting.
     subscriptions: Vec<String>,
-    /// 7TV, BTTV and FFZ emotes of this channel.
+    /// 7TV, BTTV and FFZ emotes of this channel, by code, as messages
+    /// use them.
     emotes: EmoteSet,
+    /// The same, each provider's apart, which a change one of them
+    /// reports is made to before `emotes` is made again from them.
+    sources: ChannelEmotes,
     /// The channel's own badge pictures (subscriber tiers, bits), by set
     /// and version. Twitch's global ones are held once for all channels.
     badges: HashMap<(String, String), (String, String)>,
@@ -122,6 +131,8 @@ struct EmotesLoaded {
     /// The channel they belong to, or `None` for the global sets.
     channel: Option<UserId>,
     set: EmoteSet,
+    /// A channel's, each provider's apart; empty for the global sets.
+    sources: ChannelEmotes,
     problems: Vec<liveside_twitch::emotes::Problem>,
 }
 
@@ -174,6 +185,13 @@ struct Twitch {
     /// The request waiting for a device-flow login to finish.
     pending_login: Option<u64>,
     emotes_out: mpsc::Sender<EmotesLoaded>,
+    /// Which channels 7TV and BetterTTV are to say emote changes for:
+    /// the task that follows them, started with the first channel.
+    live_emotes: Option<mpsc::UnboundedSender<live_emotes::Watch>>,
+    /// Where that task tells what changed.
+    live_emotes_out: mpsc::Sender<Live>,
+    /// FrankerFaceZ's emotes of a channel, asked for again.
+    ffz_out: mpsc::Sender<(UserId, EmoteSet)>,
     /// Commands to the IRC connection, when membership tracking is on.
     irc_out: Option<mpsc::Sender<liveside_twitch::irc::Command>>,
     /// The IRC connection that sends `/me`, logged in as the account;
@@ -231,6 +249,7 @@ async fn run(config: TwitchConfig, mut io: BackendIo) {
         tokio::time::interval_at(Instant::now() + MEMBERSHIP_REFRESH, MEMBERSHIP_REFRESH);
     let mut live_check = tokio::time::interval_at(Instant::now() + LIVE_REFRESH, LIVE_REFRESH);
     let mut followed_check = tokio::time::interval_at(Instant::now() + LIVE_REFRESH, LIVE_REFRESH);
+    let mut ffz_check = tokio::time::interval_at(Instant::now() + FFZ_REFRESH, FFZ_REFRESH);
 
     twitch.report_data_flows().await;
     if twitch.config.user_list == UserListSource::Irc {
@@ -258,6 +277,7 @@ async fn run(config: TwitchConfig, mut io: BackendIo) {
             Some((socket, message)) = inbox.ws_in.recv() => twitch.on_socket(socket, message).await,
             Some(outcome) = inbox.login_in.recv() => twitch.on_login(outcome).await,
             Some(loaded) = inbox.emotes_in.recv() => twitch.emotes_loaded(loaded).await,
+            Some(live) = inbox.live_emotes_in.recv() => twitch.emotes_changed(live).await,
             Some(event) = inbox.irc_events.recv() => {
                 twitch.on_irc(event, &irc_events_out).await;
             }
@@ -267,6 +287,8 @@ async fn run(config: TwitchConfig, mut io: BackendIo) {
             _ = followed_check.tick(), if twitch.may_read_follows() => {
                 twitch.refresh_followed().await;
             }
+            _ = ffz_check.tick(), if twitch.config.third_party_emotes => twitch.refresh_ffz(),
+            Some((channel, ffz)) = inbox.ffz_in.recv() => twitch.ffz_loaded(channel, ffz).await,
             () = wait_until(twitch.reconnect_at) => {
                 twitch.reconnect_at = None;
                 twitch.connect_socket();
@@ -293,6 +315,8 @@ struct Inbox {
     ws_in: mpsc::Receiver<(u64, eventsub::Message)>,
     login_in: mpsc::Receiver<LoginOutcome>,
     emotes_in: mpsc::Receiver<EmotesLoaded>,
+    live_emotes_in: mpsc::Receiver<Live>,
+    ffz_in: mpsc::Receiver<(UserId, EmoteSet)>,
     irc_events: mpsc::Receiver<liveside_twitch::irc::Event>,
     irc_events_out: mpsc::Sender<liveside_twitch::irc::Event>,
     speaker_events: mpsc::Receiver<liveside_twitch::irc::Event>,
@@ -321,6 +345,8 @@ impl Twitch {
         let (ws_out, ws_in) = mpsc::channel(256);
         let (login_out, login_in) = mpsc::channel(4);
         let (emotes_out, emotes_in) = mpsc::channel(16);
+        let (live_emotes_out, live_emotes_in) = mpsc::channel(64);
+        let (ffz_out, ffz_in) = mpsc::channel(16);
         let (irc_events_out, irc_events) = mpsc::channel(256);
         let (speaker_events_out, speaker_events) = mpsc::channel(64);
         let twitch = Twitch {
@@ -346,6 +372,9 @@ impl Twitch {
             attempt: 0,
             pending_login: None,
             emotes_out,
+            live_emotes: None,
+            live_emotes_out,
+            ffz_out,
             irc_out: None,
             speaker: Speaker {
                 events: Some(speaker_events_out),
@@ -369,6 +398,8 @@ impl Twitch {
                 ws_in,
                 login_in,
                 emotes_in,
+                live_emotes_in,
+                ffz_in,
                 irc_events,
                 irc_events_out,
                 speaker_events,
@@ -396,19 +427,23 @@ impl Twitch {
             name: "twitch".to_owned(),
         })
         .await;
-        let third_party = |party: &str, what: &str| DataFlow {
+        // 7TV and BetterTTV are kept connected, to hear when a channel's
+        // emotes change; FrankerFaceZ, which says nothing, is asked again.
+        let third_party = |party: &str, code: &str, detail: &str| DataFlow {
             party: party.to_owned(),
             party_code: String::new(),
             kind: DataFlowKind::Network,
             detail: format!(
-                "Asked for {what} at login and for every channel joined, \
-                 which tells it the channels being read"
+                "Asked for its global and per-channel emotes at login and for \
+                 every channel joined, {detail}, which tells it the channels \
+                 being read"
             ),
-            code: "flow.third_party".to_owned(),
+            code: code.to_owned(),
             args: Vec::new(),
             enabled: self.config.third_party_emotes,
             switch: "--no-third-party-emotes".to_owned(),
         };
+        let live = "and kept connected while a channel is open to hear when they change";
         let flows = vec![
             DataFlow {
                 party: "Twitch".to_owned(),
@@ -453,9 +488,13 @@ impl Twitch {
                 enabled: self.config.user_list == UserListSource::Irc,
                 switch: "chat.user_list".to_owned(),
             },
-            third_party("7TV", "its global and per-channel emotes"),
-            third_party("BetterTTV", "its global and per-channel emotes"),
-            third_party("FrankerFaceZ", "its global and per-channel emotes"),
+            third_party("7TV", "flow.third_party.live", live),
+            third_party("BetterTTV", "flow.third_party.live", live),
+            third_party(
+                "FrankerFaceZ",
+                "flow.third_party.refresh",
+                "and again every 10 minutes for the open channels",
+            ),
         ];
         self.emit(Event::DataFlows { flows }).await;
     }
@@ -713,10 +752,11 @@ impl Twitch {
         tokio::spawn(async move {
             let loaded = match &channel {
                 Some((id, _)) => {
-                    let (set, problems) = emotes.channel(id.as_str()).await;
+                    let (sources, problems) = emotes.channel(id.as_str()).await;
                     EmotesLoaded {
                         channel: Some(id.clone()),
-                        set,
+                        set: sources.merged(),
+                        sources,
                         problems,
                     }
                 }
@@ -725,6 +765,7 @@ impl Twitch {
                     EmotesLoaded {
                         channel: None,
                         set,
+                        sources: ChannelEmotes::default(),
                         problems,
                     }
                 }
@@ -741,7 +782,28 @@ impl Twitch {
                 let Some(joined) = self.channels.get_mut(&channel) else {
                     return; // Parted while they loaded.
                 };
-                joined.emotes = loaded.set;
+                // A provider that did not answer this time keeps what it
+                // gave before: emotes asked for again after a dropped
+                // connection must not vanish with the next one.
+                let mut sources = loaded.sources;
+                for problem in &loaded.problems {
+                    match problem.provider {
+                        "7TV" => {
+                            sources.seventv = std::mem::take(&mut joined.sources.seventv);
+                            sources.seventv_ids = joined.sources.seventv_ids.take();
+                        }
+                        "BTTV" => sources.bttv = std::mem::take(&mut joined.sources.bttv),
+                        "FFZ" => sources.ffz = std::mem::take(&mut joined.sources.ffz),
+                        _ => {}
+                    }
+                }
+                joined.emotes = sources.merged();
+                let seventv = sources.seventv_ids.clone();
+                joined.sources = sources;
+                self.watch_emotes(live_emotes::Watch::Channel {
+                    channel: channel.to_string(),
+                    seventv,
+                });
             }
             None => self.global_emotes = loaded.set,
         }
@@ -759,6 +821,117 @@ impl Twitch {
             )
             .await;
         }
+    }
+
+    /// Asks FrankerFaceZ again for every open channel's emotes.
+    fn refresh_ffz(&self) {
+        for id in self.channels.keys() {
+            let (emotes, out, id) = (self.emotes.clone(), self.ffz_out.clone(), id.clone());
+            tokio::spawn(async move {
+                // One that does not answer is asked again next time.
+                if let Ok(set) = emotes.ffz_only(id.as_str()).await {
+                    let _ = out.send((id, set)).await;
+                }
+            });
+        }
+    }
+
+    /// FrankerFaceZ's emotes of a channel, asked for again: what differs
+    /// from before is made and said as 7TV's and BetterTTV's changes are.
+    async fn ffz_loaded(&mut self, channel: UserId, now: EmoteSet) {
+        let Some(joined) = self.channels.get(&channel) else {
+            return;
+        };
+        let before = &joined.sources.ffz;
+        let mut changes = Vec::new();
+        for emote in now.iter() {
+            match before.iter().find(|old| old.id == emote.id) {
+                None => changes.push(live_emotes::What::Added(emote.clone())),
+                Some(old) if old != emote => changes.push(live_emotes::What::Renamed {
+                    old: old.clone(),
+                    new: emote.clone(),
+                }),
+                Some(_) => {}
+            }
+        }
+        for emote in before.iter() {
+            if !now.iter().any(|new| new.id == emote.id) {
+                changes.push(live_emotes::What::Removed(emote.clone()));
+            }
+        }
+        for what in changes {
+            self.emotes_changed(Live::Changed(live_emotes::Change {
+                channel: channel.to_string(),
+                what,
+                by: None,
+            }))
+            .await;
+        }
+    }
+
+    /// Tells the task following 7TV and BetterTTV which channels to
+    /// follow, starting it with the first one.
+    fn watch_emotes(&mut self, watch: live_emotes::Watch) {
+        if !self.config.third_party_emotes {
+            return;
+        }
+        if self.live_emotes.is_none() {
+            if matches!(watch, live_emotes::Watch::Leave { .. }) {
+                return;
+            }
+            let (orders, orders_in) = mpsc::unbounded_channel();
+            tokio::spawn(live_emotes::run(orders_in, self.live_emotes_out.clone()));
+            self.live_emotes = Some(orders);
+        }
+        if let Some(orders) = &self.live_emotes {
+            let _ = orders.send(watch);
+        }
+    }
+
+    /// A channel's emotes changed at 7TV or BetterTTV: the change is made
+    /// here too, so the next message shows it, and said in the channel.
+    async fn emotes_changed(&mut self, live: Live) {
+        let change = match live {
+            Live::Changed(change) => change,
+            Live::Switched { channel } => {
+                let id = UserId::from(channel.as_str());
+                if let Some(joined) = self.channels.get(&id) {
+                    self.load_emotes(Some((id, joined.login.clone())));
+                }
+                return;
+            }
+            // Changes made while the connection was down were not heard:
+            // every channel's emotes are fetched again.
+            Live::Missed { .. } => {
+                let open: Vec<(UserId, Login)> = self
+                    .channels
+                    .iter()
+                    .map(|(id, joined)| (id.clone(), joined.login.clone()))
+                    .collect();
+                for channel in open {
+                    self.load_emotes(Some(channel));
+                }
+                return;
+            }
+        };
+        let id = UserId::from(change.channel.as_str());
+        let Some(joined) = self.channels.get_mut(&id) else {
+            return;
+        };
+        let Some(said) = apply_emote_change(&mut joined.sources, change.what) else {
+            return;
+        };
+        joined.emotes = joined.sources.merged();
+        let (code, text) = said.words(change.by.as_deref());
+        let mut args = vec![("provider", said.provider), ("emote", said.emote.as_str())];
+        if let Some(old) = &said.old {
+            args.push(("old", old.as_str()));
+        }
+        if let Some(by) = &change.by {
+            args.push(("by", by.as_str()));
+        }
+        self.notice(&id, NoticeLevel::Info, &code, &args, text)
+            .await;
     }
 
     /// The emote sets to fetch again, forgotten as missing until that load
@@ -2688,6 +2861,8 @@ impl Twitch {
         self.followed_live = None;
         self.session_id = None;
         self.channels.clear();
+        // Its channels are gone, and with the task its connections.
+        self.live_emotes = None;
         self.reconnect_at = None;
         self.account_subscriptions.clear();
         let _ = liveside_twitch::auth::delete_tokens(&self.config.token_path);
@@ -2933,6 +3108,7 @@ impl Twitch {
                 subscriptions,
                 // Filled in when the background fetch finishes.
                 emotes: EmoteSet::default(),
+                sources: ChannelEmotes::default(),
                 badges,
                 live: live_now,
             },
@@ -3085,6 +3261,9 @@ impl Twitch {
                 format!("Not in channel {channel}"),
             ));
         };
+        self.watch_emotes(live_emotes::Watch::Leave {
+            channel: channel.to_string(),
+        });
         // Leaving locally matters more than tidying up at Twitch, so the
         // channel is gone from the frontends first: a broadcaster's own
         // channel has a score of subscriptions, which took ten seconds
@@ -4758,6 +4937,126 @@ fn twitch_emote_groups(
         .collect()
 }
 
+/// What a change to a channel's emotes was, to be said in the channel.
+#[derive(Debug, PartialEq)]
+struct EmoteChangeSaid {
+    kind: EmoteChangeKind,
+    /// The provider's name as people know it.
+    provider: &'static str,
+    /// The emote's code: the new one when it was renamed.
+    emote: String,
+    /// The code it had, when it was renamed.
+    old: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum EmoteChangeKind {
+    Added,
+    Removed,
+    Renamed,
+}
+
+impl EmoteChangeSaid {
+    /// The line's code and its English, with who did it when known.
+    fn words(&self, by: Option<&str>) -> (String, String) {
+        let (provider, emote) = (self.provider, &self.emote);
+        let old = self.old.as_deref().unwrap_or_default();
+        let (code, text) = match (&self.kind, by) {
+            (EmoteChangeKind::Added, Some(by)) => (
+                "emotes.added_by",
+                format!("{provider}: {by} added the emote {emote}"),
+            ),
+            (EmoteChangeKind::Added, None) => (
+                "emotes.added",
+                format!("{provider}: the emote {emote} was added"),
+            ),
+            (EmoteChangeKind::Removed, Some(by)) => (
+                "emotes.removed_by",
+                format!("{provider}: {by} removed the emote {emote}"),
+            ),
+            (EmoteChangeKind::Removed, None) => (
+                "emotes.removed",
+                format!("{provider}: the emote {emote} was removed"),
+            ),
+            (EmoteChangeKind::Renamed, Some(by)) => (
+                "emotes.renamed_by",
+                format!("{provider}: {by} renamed the emote {old} to {emote}"),
+            ),
+            (EmoteChangeKind::Renamed, None) => (
+                "emotes.renamed",
+                format!("{provider}: the emote {old} was renamed to {emote}"),
+            ),
+        };
+        (code.to_owned(), text)
+    }
+}
+
+/// Makes a change 7TV or BetterTTV reported to the channel's emotes, and
+/// says what it was; `None` when there is nothing to say: an emote it
+/// does not have taken away, or one changed in no way people see.
+fn apply_emote_change(
+    sources: &mut ChannelEmotes,
+    what: live_emotes::What,
+) -> Option<EmoteChangeSaid> {
+    use live_emotes::What;
+    let provider = match &what {
+        What::Added(emote) | What::Removed(emote) | What::Renamed { new: emote, .. } => {
+            emote.provider
+        }
+    };
+    let name = match provider {
+        liveside_proto::model::EmoteProvider::SevenTv => "7TV",
+        liveside_proto::model::EmoteProvider::Bttv => "BetterTTV",
+        liveside_proto::model::EmoteProvider::Ffz => "FrankerFaceZ",
+        _ => return None,
+    };
+    let set = sources.of(provider)?;
+    let said = |kind, emote: String, old| EmoteChangeSaid {
+        kind,
+        provider: name,
+        emote,
+        old,
+    };
+    match what {
+        What::Added(emote) => {
+            // A second word of the same emote changes nothing to say.
+            if set
+                .get(&emote.code)
+                .is_some_and(|known| known.id == emote.id)
+            {
+                return None;
+            }
+            let code = emote.code.clone();
+            set.insert(emote);
+            Some(said(EmoteChangeKind::Added, code, None))
+        }
+        What::Removed(emote) => {
+            let gone = set.remove_id(&emote.id)?;
+            Some(said(EmoteChangeKind::Removed, gone.code, None))
+        }
+        What::Renamed { new, .. } => {
+            let Some(before) = set.remove_id(&new.id) else {
+                // Not known here: taken as it is now, without a word, as
+                // whatever it was called has not been seen in this chat.
+                set.insert(new);
+                return None;
+            };
+            // BetterTTV says only the new code; the rest is as it was.
+            let new = if provider == liveside_proto::model::EmoteProvider::Bttv {
+                liveside_proto::model::EmoteRef {
+                    code: new.code,
+                    ..before.clone()
+                }
+            } else {
+                new
+            };
+            let code = new.code.clone();
+            set.insert(new);
+            (before.code != code).then(|| said(EmoteChangeKind::Renamed, code, Some(before.code)))
+        }
+    }
+}
+
 /// A third-party set as lists to pick from, one per provider, each in
 /// alphabetical order.
 fn provider_emote_groups(
@@ -5237,8 +5536,286 @@ mod tests {
                 ..TwitchConfig::default()
             };
             assert!(!config.token_path.exists());
-            let (twitch, _) = Twitch::new(config, reqwest::Client::new(), events);
+            let (mut twitch, _) = Twitch::new(config, reqwest::Client::new(), events);
+            // Nothing is followed at 7TV or BetterTTV from a test: the
+            // orders go nowhere, unless a test listens for them.
+            let (orders, _) = mpsc::unbounded_channel();
+            twitch.live_emotes = Some(orders);
             (twitch, seen)
+        }
+
+        use liveside_proto::model::{EmoteProvider, EmoteRef};
+
+        fn emote(provider: EmoteProvider, id: &str, code: &str) -> EmoteRef {
+            EmoteRef {
+                provider,
+                id: id.to_owned(),
+                code: code.to_owned(),
+                animated: false,
+                zero_width: false,
+            }
+        }
+
+        fn set(emotes: &[EmoteRef]) -> EmoteSet {
+            let mut set = EmoteSet::default();
+            for emote in emotes {
+                set.insert(emote.clone());
+            }
+            set
+        }
+
+        /// The notices said so far: code and arguments.
+        fn notices(
+            seen: &mut mpsc::Receiver<BackendMessage>,
+        ) -> Vec<(String, Vec<(String, String)>)> {
+            let mut said = Vec::new();
+            while let Ok(message) = seen.try_recv() {
+                if let BackendMessage::Event(Event::Line { line, .. }) = message
+                    && let LineContent::Notice { code, args, .. } = line.content
+                {
+                    said.push((code, args));
+                }
+            }
+            said
+        }
+
+        fn joined_with(sources: ChannelEmotes) -> Joined {
+            Joined {
+                login: "harborlight".into(),
+                subscriptions: Vec::new(),
+                emotes: sources.merged(),
+                sources,
+                badges: HashMap::new(),
+                live: false,
+            }
+        }
+
+        fn args(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_live_emote_change_is_made_and_said_in_the_channel() {
+            let (mut twitch, mut seen) = backend();
+            let sources = ChannelEmotes {
+                seventv: set(&[emote(EmoteProvider::SevenTv, "S1", "harborWave")]),
+                bttv: set(&[emote(EmoteProvider::Bttv, "B1", "pineNod")]),
+                ..ChannelEmotes::default()
+            };
+            twitch.channels.insert("1".into(), joined_with(sources));
+            let change = |what, by: Option<&str>| {
+                Live::Changed(live_emotes::Change {
+                    channel: "1".to_owned(),
+                    what,
+                    by: by.map(str::to_owned),
+                })
+            };
+            twitch
+                .emotes_changed(change(
+                    live_emotes::What::Added(emote(EmoteProvider::SevenTv, "S2", "quietNod")),
+                    Some("BrightMaple"),
+                ))
+                .await;
+            // BetterTTV says only the id when an emote goes.
+            twitch
+                .emotes_changed(change(
+                    live_emotes::What::Removed(emote(EmoteProvider::Bttv, "B1", "")),
+                    None,
+                ))
+                .await;
+            // A channel not open is no business of this one.
+            twitch
+                .emotes_changed(Live::Changed(live_emotes::Change {
+                    channel: "2".to_owned(),
+                    what: live_emotes::What::Added(emote(EmoteProvider::Bttv, "B9", "elsewhere")),
+                    by: None,
+                }))
+                .await;
+            let codes: Vec<String> = twitch.channels[&UserId::from("1")]
+                .emotes
+                .iter()
+                .map(|e| e.code.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            assert_eq!(codes, ["harborWave", "quietNod"]);
+            assert_eq!(
+                notices(&mut seen),
+                [
+                    (
+                        "emotes.added_by".to_owned(),
+                        args(&[
+                            ("provider", "7TV"),
+                            ("emote", "quietNod"),
+                            ("by", "BrightMaple")
+                        ])
+                    ),
+                    (
+                        "emotes.removed".to_owned(),
+                        args(&[("provider", "BetterTTV"), ("emote", "pineNod")])
+                    ),
+                ]
+            );
+        }
+
+        #[test]
+        fn emote_changes_keep_which_provider_wins_a_code() {
+            let mut sources = ChannelEmotes {
+                seventv: set(&[emote(EmoteProvider::SevenTv, "S1", "Pog")]),
+                bttv: set(&[EmoteRef {
+                    animated: true,
+                    ..emote(EmoteProvider::Bttv, "B1", "Pog")
+                }]),
+                ..ChannelEmotes::default()
+            };
+            assert_eq!(sources.merged().get("Pog").unwrap().id, "S1");
+            // 7TV's taken away, BetterTTV's of the same code shows.
+            let said = apply_emote_change(
+                &mut sources,
+                live_emotes::What::Removed(emote(EmoteProvider::SevenTv, "S1", "Pog")),
+            )
+            .unwrap();
+            assert_eq!(
+                (said.kind, said.emote.as_str()),
+                (EmoteChangeKind::Removed, "Pog")
+            );
+            assert_eq!(sources.merged().get("Pog").unwrap().id, "B1");
+            // BetterTTV's rename gives only the code; the rest stays.
+            let said = apply_emote_change(
+                &mut sources,
+                live_emotes::What::Renamed {
+                    old: emote(EmoteProvider::Bttv, "B1", ""),
+                    new: emote(EmoteProvider::Bttv, "B1", "PogBig"),
+                },
+            )
+            .unwrap();
+            assert_eq!(said.old.as_deref(), Some("Pog"));
+            let renamed = sources.merged().get("PogBig").cloned().unwrap();
+            assert!(renamed.animated && sources.merged().get("Pog").is_none());
+            // Nothing to say: the same emote again, one never known, and a
+            // rename to the name it has.
+            let pogbig = sources.bttv.get("PogBig").cloned().unwrap();
+            assert_eq!(
+                apply_emote_change(&mut sources, live_emotes::What::Added(pogbig)),
+                None
+            );
+            assert_eq!(
+                apply_emote_change(
+                    &mut sources,
+                    live_emotes::What::Removed(emote(EmoteProvider::SevenTv, "S9", "")),
+                ),
+                None
+            );
+            assert_eq!(
+                apply_emote_change(
+                    &mut sources,
+                    live_emotes::What::Renamed {
+                        old: emote(EmoteProvider::Bttv, "B1", ""),
+                        new: emote(EmoteProvider::Bttv, "B1", "PogBig"),
+                    },
+                ),
+                None
+            );
+        }
+
+        #[tokio::test]
+        async fn emotes_asked_for_again_keep_what_a_silent_provider_gave() {
+            let (mut twitch, _seen) = backend();
+            let (orders, mut followed) = mpsc::unbounded_channel();
+            twitch.live_emotes = Some(orders);
+            let old = ChannelEmotes {
+                seventv: set(&[emote(EmoteProvider::SevenTv, "S1", "harborWave")]),
+                bttv: set(&[emote(EmoteProvider::Bttv, "B1", "pineNod")]),
+                seventv_ids: Some(liveside_twitch::emotes::SevenTvIds {
+                    emote_set: "SET".to_owned(),
+                    user: None,
+                }),
+                ..ChannelEmotes::default()
+            };
+            twitch.channels.insert("1".into(), joined_with(old));
+            let new = ChannelEmotes {
+                bttv: set(&[emote(EmoteProvider::Bttv, "B2", "brightGrin")]),
+                ..ChannelEmotes::default()
+            };
+            twitch
+                .emotes_loaded(EmotesLoaded {
+                    channel: Some("1".into()),
+                    set: new.merged(),
+                    sources: new,
+                    problems: vec![liveside_twitch::emotes::Problem {
+                        provider: "7TV",
+                        error: "no network".to_owned(),
+                    }],
+                })
+                .await;
+            let joined = &twitch.channels[&UserId::from("1")];
+            assert!(joined.emotes.get("harborWave").is_some());
+            assert!(joined.emotes.get("brightGrin").is_some());
+            assert!(joined.emotes.get("pineNod").is_none());
+            // And 7TV is still followed by the set it had.
+            match followed.try_recv() {
+                Ok(live_emotes::Watch::Channel { channel, seventv }) => {
+                    assert_eq!(channel, "1");
+                    assert_eq!(seventv.unwrap().emote_set, "SET");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn frankerfacez_asked_again_says_what_differs() {
+            let (mut twitch, mut seen) = backend();
+            let sources = ChannelEmotes {
+                ffz: set(&[
+                    emote(EmoteProvider::Ffz, "F1", "quietCorner"),
+                    emote(EmoteProvider::Ffz, "F2", "oldName"),
+                    emote(EmoteProvider::Ffz, "F3", "stays"),
+                ]),
+                ..ChannelEmotes::default()
+            };
+            twitch.channels.insert("1".into(), joined_with(sources));
+            twitch
+                .ffz_loaded(
+                    "1".into(),
+                    set(&[
+                        emote(EmoteProvider::Ffz, "F2", "newName"),
+                        emote(EmoteProvider::Ffz, "F3", "stays"),
+                        emote(EmoteProvider::Ffz, "F4", "fresh"),
+                    ]),
+                )
+                .await;
+            let mut said = notices(&mut seen);
+            said.sort();
+            assert_eq!(
+                said,
+                [
+                    (
+                        "emotes.added".to_owned(),
+                        args(&[("provider", "FrankerFaceZ"), ("emote", "fresh")])
+                    ),
+                    (
+                        "emotes.removed".to_owned(),
+                        args(&[("provider", "FrankerFaceZ"), ("emote", "quietCorner")])
+                    ),
+                    (
+                        "emotes.renamed".to_owned(),
+                        args(&[
+                            ("provider", "FrankerFaceZ"),
+                            ("emote", "newName"),
+                            ("old", "oldName")
+                        ])
+                    ),
+                ]
+            );
+            assert!(
+                twitch.channels[&UserId::from("1")]
+                    .emotes
+                    .get("newName")
+                    .is_some()
+            );
         }
 
         fn socket(number: u64) -> ((u64, tokio::task::JoinHandle<()>), tokio::task::AbortHandle) {
@@ -5316,6 +5893,7 @@ mod tests {
                 login: login.into(),
                 subscriptions: Vec::new(),
                 emotes: EmoteSet::default(),
+                sources: ChannelEmotes::default(),
                 badges: HashMap::new(),
                 live: false,
             };
@@ -5324,6 +5902,7 @@ mod tests {
             let loaded = |channel: Option<&str>, failed: bool| EmotesLoaded {
                 channel: channel.map(Into::into),
                 set: EmoteSet::default(),
+                sources: ChannelEmotes::default(),
                 problems: if failed {
                     vec![liveside_twitch::emotes::Problem {
                         provider: "7TV",

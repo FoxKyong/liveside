@@ -8,6 +8,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A channel's 7TV and BetterTTV emotes change as the streamer changes
+  them: one added works in chat at once, one taken away or renamed is
+  gone, and the channel says what happened, and who did it when 7TV says
+  so. FrankerFaceZ, which has no such connection, is asked again every
+  10 minutes. `/privacy` and `docs/privacy.md` mention the connection kept
+  open while a channel is.
 - The window takes `--channel` and `--login` as the terminal does: it
   opens only the channels named (`--channel a,b`) and logs in at start,
   for a launcher or a desktop shortcut. A space after a comma in
