@@ -4,7 +4,21 @@ What changed in each version of Liveside. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.0.0 — 2026-12-10
+
+Liveside has been used every day since 0.10 without trouble, so this is
+1.0.0: from here until 2.0, these change only in ways that keep what
+works today working, and anything that cannot waits for 2.0:
+
+- the settings file, `config.toml`, and what its settings mean;
+- the command-line options of `liveside-gui` and `liveside-tui`;
+- the bot protocol, `protocol: 1` in [docs/bots.md](docs/bots.md), and
+  the `[[bots]]` settings;
+- the chat log in `$XDG_DATA_HOME/liveside/history`, which a later
+  version still reads.
+
+The look of the window and the terminal, and the protocol between the
+frontends and the engine, are not part of that promise.
 
 ### Added
 
@@ -16,17 +30,20 @@ follow [Semantic Versioning](https://semver.org/).
   open while a channel is.
 - The window takes `--channel` and `--login` as the terminal does: it
   opens only the channels named (`--channel a,b`) and logs in at start,
-  for a launcher or a desktop shortcut. A space after a comma in
-  `--channel` no longer spoils the name that follows, in either frontend. Given
-  together without a stored login, the channels wait for the login
-  instead of failing with "Log in first".
-
+  for a launcher or a desktop shortcut. Given together without a stored
+  login, the channels wait for the login instead of failing with "Log in
+  first".
 - A Flatpak bundle for 64-bit ARM (`aarch64`), such as a Raspberry Pi,
   beside the one for ordinary PCs; the 0.10.1 release has one too. The
   install instructions say which to take.
 - Liveside builds and runs on 64-bit RISC-V (`riscv64`), tried on an
   Orange Pi RV2 with Armbian (Debian 13); the README says so. The AUR
   package lists `aarch64` and `riscv64` as well.
+
+### Fixed
+
+- A space after a comma in `--channel` no longer spoils the name that
+  follows, in either frontend.
 
 ## 0.10.1 — 2026-11-01
 

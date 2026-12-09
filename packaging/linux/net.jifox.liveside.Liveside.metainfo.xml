@@ -53,27 +53,27 @@
   <screenshots>
     <screenshot type="default">
       <caption>A channel's chat, with the people in it</caption>
-      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v0.10.1/docs/images/main-light.png</image>
+      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v1.0.0/docs/images/main-light.png</image>
     </screenshot>
     <screenshot>
       <caption>A look-alike address shown as it really is before it opens</caption>
-      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v0.10.1/docs/images/phishing.png</image>
+      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v1.0.0/docs/images/phishing.png</image>
     </screenshot>
     <screenshot>
       <caption>Where a link leads and what VirusTotal says, without opening it</caption>
-      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v0.10.1/docs/images/links.png</image>
+      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v1.0.0/docs/images/links.png</image>
     </screenshot>
     <screenshot>
       <caption>What waits for a moderator: AutoMod, unban requests and rewards</caption>
-      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v0.10.1/docs/images/review.png</image>
+      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v1.0.0/docs/images/review.png</image>
     </screenshot>
     <screenshot>
       <caption>The same in the dark</caption>
-      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v0.10.1/docs/images/main-dark.png</image>
+      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v1.0.0/docs/images/main-dark.png</image>
     </screenshot>
     <screenshot>
       <caption>The terminal client</caption>
-      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v0.10.1/docs/images/tui-dark.png</image>
+      <image>https://raw.githubusercontent.com/FoxKyong/liveside/v1.0.0/docs/images/tui-dark.png</image>
     </screenshot>
   </screenshots>
 
@@ -100,6 +100,12 @@
   </keywords>
 
   <releases>
+    <release version="1.0.0" date="2026-12-10">
+      <description>
+        <p>The first version meant to stay as it is: the settings file, the command-line options, the bot protocol and the chat log change only in ways that keep them working until 2.0.</p>
+        <p>New: a channel's 7TV, BetterTTV and FrankerFaceZ emotes follow the streamer's changes while the channel is open, and the window takes --channel and --login as the terminal does.</p>
+      </description>
+    </release>
     <release version="0.10.1" date="2026-11-01">
       <description>
         <p>Fixes in the window: badges and emotes no longer go missing while their pictures load and sit in the middle of the line, messages have a little space between them, and flat buttons light up under the pointer in the dark theme.</p>

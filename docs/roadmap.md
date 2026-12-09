@@ -365,7 +365,8 @@ the token.
 
 Agreed with the owner on 2026-10-19. The first public version is
 **0.9.0**: complete, but not yet tried by many people; 1.0 follows once
-it has been.
+it has been. **1.0.0** came out on 2026-12-10, after the owner had used 0.10 every
+day without trouble; what it promises to keep is in `CHANGELOG.md`.
 
 **Blocking publication**
 
