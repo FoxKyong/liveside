@@ -17,7 +17,9 @@ follow [Semantic Versioning](https://semver.org/).
 - The window takes `--channel` and `--login` as the terminal does: it
   opens only the channels named (`--channel a,b`) and logs in at start,
   for a launcher or a desktop shortcut. A space after a comma in
-  `--channel` no longer spoils the name that follows, in either frontend.
+  `--channel` no longer spoils the name that follows, in either frontend. Given
+  together without a stored login, the channels wait for the login
+  instead of failing with "Log in first".
 
 - A Flatpak bundle for 64-bit ARM (`aarch64`), such as a Raspberry Pi,
   beside the one for ordinary PCs; the 0.10.1 release has one too. The

@@ -1363,8 +1363,12 @@ impl Twitch {
                     self.wanted.push(channel.clone());
                 }
                 // Joining needs a live EventSub session. Right after login
-                // there is none yet, so hold the request instead of failing.
-                if self.account.is_some() && self.session_id.is_none() {
+                // there is none yet, so hold the request instead of failing;
+                // the same while a login is under way, as when `--login`
+                // and `--channel` are given together without a stored token.
+                if (self.account.is_some() && self.session_id.is_none())
+                    || (self.account.is_none() && self.pending_login.is_some())
+                {
                     self.pending_joins.push((token, channel));
                     return Outcome::Deferred;
                 }
@@ -2810,6 +2814,7 @@ impl Twitch {
             Ok(code) => code,
             Err(e) => {
                 self.pending_login = None;
+                self.refuse_pending_joins().await;
                 return Outcome::Done(Err(from_twitch(e)));
             }
         };
@@ -2897,7 +2902,18 @@ impl Twitch {
             }
         };
         self.pending_login = None;
+        if result.is_err() {
+            self.refuse_pending_joins().await;
+        }
         let _ = self.done(outcome.token, result).await;
+    }
+
+    /// Answers the joins held for a login that did not happen.
+    async fn refuse_pending_joins(&mut self) {
+        for (token, _) in std::mem::take(&mut self.pending_joins) {
+            let refused = self.require_account().map(|_| ());
+            let _ = self.done(token, refused).await;
+        }
     }
 
     /// Joins one channel: everything is asked for first, then applied.
@@ -5595,6 +5611,47 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect()
+        }
+
+        #[tokio::test]
+        async fn a_join_waits_for_a_login_under_way() {
+            let (mut twitch, mut seen) = backend();
+            // As `--login --channel` does without a stored token: the
+            // login has started, the join comes before it is done.
+            twitch.pending_login = Some(1);
+            let join = BackendRequest::Join {
+                channel: "harborlight".into(),
+            };
+            assert!(matches!(twitch.handle(2, join).await, Outcome::Deferred));
+            assert_eq!(twitch.pending_joins.len(), 1);
+            // The login fails: the join is answered, not left waiting.
+            twitch
+                .on_login(LoginOutcome {
+                    token: 1,
+                    result: Err(liveside_twitch::Error::Auth("denied".to_owned())),
+                })
+                .await;
+            assert!(twitch.pending_joins.is_empty());
+            let mut answered = Vec::new();
+            while let Ok(message) = seen.try_recv() {
+                if let BackendMessage::Done { token, result } = message {
+                    answered.push((token, result.map_err(|e| e.code)));
+                }
+            }
+            assert!(answered.contains(&(2, Err("account.required".to_owned()))));
+            assert!(
+                answered
+                    .iter()
+                    .any(|(token, result)| *token == 1 && result.is_err())
+            );
+            // With no login under way, the join is refused at once.
+            let join = BackendRequest::Join {
+                channel: "harborlight".into(),
+            };
+            assert!(matches!(
+                twitch.handle(3, join).await,
+                Outcome::Done(Err(_))
+            ));
         }
 
         #[tokio::test]
